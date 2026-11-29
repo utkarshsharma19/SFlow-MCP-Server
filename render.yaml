@@ -1,0 +1,39 @@
+# Hosted FlowMind on Render (free plan) + Postgres on Neon.
+# sFlow (UDP) cannot reach Render, so collectors run at each customer's site (deploy/edge) and PUSH
+# summaries to flowmind-api over HTTPS. The MCP server reads from flowmind-api.
+services:
+  - type: web
+    name: flowmind-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./apps/telemetry-api/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL            # Neon connection string for a database named flowmind (postgres://...?sslmode=require)
+        sync: false
+      - key: PLATFORM_ADMIN_TOKEN    # given to GPUProof as FLOWMIND_PLATFORM_TOKEN
+        generateValue: true
+      - key: DISABLE_DEV_KEY
+        value: "1"
+      - key: OTEL_ENABLED
+        value: "0"
+      - key: DB_POOL_SIZE
+        value: "3"
+      - key: LOG_LEVEL
+        value: INFO
+
+  - type: web
+    name: flowmind-mcp
+    runtime: docker
+    plan: free
+    dockerfilePath: ./apps/mcp-server/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: TELEMETRY_API_URL       # the public URL of flowmind-api, e.g. https://flowmind-api.onrender.com
+        sync: false
+      - key: TELEMETRY_API_KEY       # optional default; callers normally send their own tenant key (X-FlowMind-Key)
+        value: ""
+      - key: MCP_AUTH_TOKEN          # given to GPUProof as FLOWMIND_MCP_TOKEN
+        generateValue: true

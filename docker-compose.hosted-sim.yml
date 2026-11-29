@@ -1,0 +1,10 @@
+# Simulates the hosted setup on one machine: API without pull ingestion, platform + MCP tokens on.
+#   docker compose -f docker-compose.yml -f docker-compose.hosted-sim.yml up -d --build
+services:
+  telemetry-api:
+    environment:
+      SFLOW_RT_URL: ""
+      PLATFORM_ADMIN_TOKEN: ${PLATFORM_ADMIN_TOKEN:-dev-platform-token}
+  mcp-server:
+    environment:
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-dev-mcp-token}

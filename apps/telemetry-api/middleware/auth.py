@@ -37,7 +37,7 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
         # when something goes wrong there.
         request_id = request.headers.get(REQUEST_ID_HEADER) or uuid.uuid4().hex
 
-        if request.url.path in EXEMPT_PATHS:
+        if request.url.path in EXEMPT_PATHS or request.url.path.startswith("/platform/"):   # platform: own token check
             with log_context(request_id=request_id):
                 response = await call_next(request)
             response.headers[REQUEST_ID_HEADER] = request_id

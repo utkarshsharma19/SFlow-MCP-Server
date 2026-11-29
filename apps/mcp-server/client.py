@@ -7,7 +7,11 @@ import httpx
 
 log = logging.getLogger(__name__)
 
+import contextvars
+
 TELEMETRY_API_URL = os.getenv("TELEMETRY_API_URL", "http://localhost:8080")
+# Multi-tenant: a trusted caller may send "X-FlowMind-Key: <tenant key>"; tools then read only that tenant.
+REQUEST_KEY: contextvars.ContextVar[str | None] = contextvars.ContextVar("flowmind_request_key", default=None)
 TELEMETRY_API_KEY = os.getenv("TELEMETRY_API_KEY", "dev-insecure-key")
 
 _client: Optional[httpx.AsyncClient] = None
@@ -26,8 +30,9 @@ def get_client() -> httpx.AsyncClient:
 
 async def get_telemetry(path: str, params: dict | None = None) -> dict:
     client = get_client()
+    key = REQUEST_KEY.get()
     try:
-        resp = await client.get(path, params=params or {})
+        resp = await client.get(path, params=params or {}, headers={"X-API-Key": key} if key else None)
         resp.raise_for_status()
         return resp.json()
     except httpx.HTTPStatusError as e:

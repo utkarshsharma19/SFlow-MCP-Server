@@ -56,7 +56,7 @@ async def _tick() -> None:
             dropped = (
                 await session.execute(
                     text(
-                        "SELECT drop_partitions_older_than(:table, :older::interval)"
+                        "SELECT drop_partitions_older_than(:table, CAST(CAST(:older AS TEXT) AS interval))"
                     ),
                     {"table": table, "older": RETENTION_DEFAULTS[table]},
                 )
