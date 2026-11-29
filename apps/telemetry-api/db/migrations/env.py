@@ -20,7 +20,7 @@ if config.config_file_name is not None:
 # Prefer env var so compose + local dev agree
 sync_url = os.getenv("DATABASE_URL", config.get_main_option("sqlalchemy.url") or "")
 # Alembic uses a sync driver; strip the asyncpg prefix if present
-sync_url = sync_url.replace("+asyncpg", "")
+sync_url = sync_url.replace("+asyncpg", "+psycopg2") if "+asyncpg" in sync_url else sync_url.replace("postgresql://", "postgresql+psycopg2://", 1)
 config.set_main_option("sqlalchemy.url", sync_url)
 
 target_metadata = Base.metadata

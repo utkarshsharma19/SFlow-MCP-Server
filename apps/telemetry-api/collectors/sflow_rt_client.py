@@ -30,36 +30,52 @@ class SFlowRTClient:
             log.warning(f"sFlow-RT health check failed: {e}")
             return False
 
+    FLOW_NAME = "flowmind"
+    FLOW_KEYS = "agent,inputifindex,outputifindex,ipsource,ipdestination,ipprotocol"
+    WINDOW_SECONDS = 30   # sFlow-RT reports rates per second; FlowMind stores bytes per poll window
+
+    async def _ensure_flow(self) -> None:
+        """sFlow-RT only tracks flows that have been defined. Define ours once (idempotent PUT)."""
+        if getattr(self, "_flow_defined", False):
+            return
+        resp = await self.client.put(f"{self.base_url}/flow/{self.FLOW_NAME}/json",
+                                     json={"keys": self.FLOW_KEYS, "value": "bytes", "log": False})
+        if resp.status_code not in (200, 204):
+            resp.raise_for_status()
+        self._flow_defined = True
+
     async def get_top_flows(
         self,
         max_flows: int = 100,
         min_bytes: int = 0,
     ) -> List[FlowRecord]:
-        """Fetch active flows from sFlow-RT RESTflow API.
+        """Fetch active flows from sFlow-RT (GET /activeflows/ALL/<flow>/json).
 
+        Values are bytes/second, already scaled for sampling by sFlow-RT, so sampling_rate is 1.
         Returns empty list on error — caller should log and continue.
         """
-        url = f"{self.base_url}/activeflows/json"
-        params = {"maxFlows": max_flows, "minValue": min_bytes}
         try:
-            resp = await self.client.get(url, params=params)
+            await self._ensure_flow()
+            resp = await self.client.get(f"{self.base_url}/activeflows/ALL/{self.FLOW_NAME}/json",
+                                         params={"maxFlows": max_flows, "minValue": min_bytes})
             resp.raise_for_status()
-            data = resp.json()
             now = datetime.now(timezone.utc)
             records: List[FlowRecord] = []
-            for row in data.get("flows", []):
+            for row in resp.json():
                 try:
+                    agent, in_if, out_if, src, dst, proto = (row["key"].split(",") + [""] * 6)[:6]
+                    rate = float(row.get("value", 0))
                     records.append(
                         FlowRecord(
-                            agent=row["agent"],
-                            input_if_index=row.get("inputifindex", 0),
-                            output_if_index=row.get("outputifindex", 0),
-                            src_ip=row.get("srcip", "0.0.0.0"),
-                            dst_ip=row.get("dstip", "0.0.0.0"),
-                            protocol=int(row.get("protocol", 0)),
-                            bytes=int(row.get("bytes", 0)),
-                            packets=int(row.get("packets", 0)),
-                            sampling_rate=int(row.get("samplingrate", 1)),
+                            agent=row.get("agent") or agent,
+                            input_if_index=int(in_if or 0),
+                            output_if_index=int(out_if or 0),
+                            src_ip=src or "0.0.0.0",
+                            dst_ip=dst or "0.0.0.0",
+                            protocol=int(proto or 0),
+                            bytes=int(rate * self.WINDOW_SECONDS),
+                            packets=0,
+                            sampling_rate=1,
                             timestamp=now,
                         )
                     )
@@ -68,35 +84,42 @@ class SFlowRTClient:
             return records
         except httpx.HTTPError as e:
             log.error(f"Failed to fetch flows from sFlow-RT: {e}")
+            self._flow_defined = False
             return []
 
     async def get_interface_counters(
         self,
         agent: Optional[str] = None,
     ) -> List[InterfaceCounter]:
-        """Fetch interface counters. If agent is None, fetches all known agents."""
+        """Fetch interface counters (GET /table/<agent>/<metrics>/json). Rates are per second; converted to
+        bytes per poll window to match normalize_counters."""
         agent_path = agent if agent else "ALL"
-        url = f"{self.base_url}/ifcounters/{agent_path}/json"
+        metrics = "ifindex,ifname,ifspeed,ifinoctets,ifoutoctets,ifinerrors,ifouterrors"
         try:
-            resp = await self.client.get(url)
+            resp = await self.client.get(f"{self.base_url}/table/{agent_path}/{metrics}/json")
             resp.raise_for_status()
-            data = resp.json()
             now = datetime.now(timezone.utc)
             counters: List[InterfaceCounter] = []
-            for item in data:
-                counters.append(
-                    InterfaceCounter(
-                        agent=item["agent"],
-                        if_index=int(item["ifindex"]),
-                        if_name=item.get("ifname", f"if{item['ifindex']}"),
-                        if_speed=int(item.get("ifspeed", 1_000_000_000)),
-                        if_in_octets=int(item.get("ifinoctets", 0)),
-                        if_out_octets=int(item.get("ifoutoctets", 0)),
-                        if_in_errors=int(item.get("ifinerrors", 0)),
-                        if_out_errors=int(item.get("ifouterrors", 0)),
-                        timestamp=now,
+            for row in resp.json():          # one row per interface: a list of {agent, metricName, metricValue}
+                if isinstance(row, list):
+                    m = {c["metricName"]: c.get("metricValue") for c in row if isinstance(c, dict)}
+                    first = next((c for c in row if isinstance(c, dict)), {})
+                    if m.get("ifindex") is None:
+                        continue
+                    w = self.WINDOW_SECONDS
+                    counters.append(
+                        InterfaceCounter(
+                            agent=first.get("agent", "unknown"),
+                            if_index=int(float(m["ifindex"])),
+                            if_name=str(m.get("ifname") or f"if{int(float(m['ifindex']))}"),
+                            if_speed=int(float(m.get("ifspeed") or 1_000_000_000)),
+                            if_in_octets=int(float(m.get("ifinoctets") or 0) * w),
+                            if_out_octets=int(float(m.get("ifoutoctets") or 0) * w),
+                            if_in_errors=int(float(m.get("ifinerrors") or 0) * w),
+                            if_out_errors=int(float(m.get("ifouterrors") or 0) * w),
+                            timestamp=now,
+                        )
                     )
-                )
             return counters
         except httpx.HTTPError as e:
             log.error(f"Failed to fetch interface counters: {e}")

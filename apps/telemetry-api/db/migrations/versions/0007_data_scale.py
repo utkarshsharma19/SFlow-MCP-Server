@@ -191,10 +191,15 @@ def upgrade() -> None:
     # for the current month was just created above; older rows fall back to
     # the previous-month partition (also created).
     for table in PARTITIONED_TABLES:
+        # Copy by column name: the old table gained tenant_id at the end (0003), so SELECT * would misalign.
+        cols = [r[0] for r in op.get_bind().execute(
+            sa.text("SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() "
+                    "AND table_name = :t ORDER BY ordinal_position"), {"t": table})]
+        collist = ", ".join(cols)
         op.execute(
             f"""
-            INSERT INTO {table}
-            SELECT * FROM {table}_old
+            INSERT INTO {table} ({collist})
+            SELECT {collist} FROM {table}_old
             WHERE ts_bucket >= date_trunc('month', now() - interval '1 month')
             """
         )
@@ -345,7 +350,8 @@ def downgrade() -> None:
 
     for table, columns in PARTITIONED_TABLES.items():
         op.execute(f"ALTER TABLE {table} RENAME TO {table}_partitioned")
-        op.execute(f"CREATE TABLE {table} ({columns.replace('BIGSERIAL', 'BIGSERIAL PRIMARY KEY').replace('PRIMARY KEY (id, ts_bucket)', '').rstrip(', \n')})")
+        cols_def = columns.replace('BIGSERIAL', 'BIGSERIAL PRIMARY KEY').replace('PRIMARY KEY (id, ts_bucket)', '').rstrip(', \n')
+        op.execute(f"CREATE TABLE {table} ({cols_def})")
         op.execute(f"INSERT INTO {table} SELECT * FROM {table}_partitioned")
         op.execute(f"DROP TABLE {table}_partitioned CASCADE")
         for idx_name, cols in PARTITION_INDEXES[table]:
