@@ -7,12 +7,15 @@ from fastapi import FastAPI
 
 from collectors.gnmi_client import GNMIClient
 from collectors.sflow_rt_client import SFlowRTClient
+from db import AsyncSessionLocal
 from middleware.auth import APIKeyMiddleware
 from otel import setup_telemetry
 from shared.logging import configure_logging
 from routers import admin as admin_router
 from routers import anomalies as anomalies_router
 from routers import tool_audit as tool_audit_router
+from routers import ingest as ingest_router
+from routers import platform as platform_router
 from routers import devices as devices_router
 from routers import fabric as fabric_router
 from routers import flows as flows_router
@@ -33,9 +36,24 @@ log = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    sflow = SFlowRTClient(os.getenv("SFLOW_RT_URL", "http://localhost:8008"))
+    # Pull mode (local / same-network deployments): poll sFlow-RT directly.
+    # Hosted mode: leave SFLOW_RT_URL unset; an edge forwarder pushes to POST /ingest/sflow instead.
+    if os.getenv("DISABLE_DEV_KEY", "0") == "1":
+        # Migration 0003 seeds a well-known 'dev-insecure-key' (tenant_admin). Never leave it active when hosted.
+        from sqlalchemy import text as _text
+        async with AsyncSessionLocal() as s:
+            await s.execute(_text("SET LOCAL app.rls_bypass = 'on'"))
+            await s.execute(_text("UPDATE api_keys SET is_active = false WHERE name = 'dev-insecure-key'"))
+            await s.commit()
+        log.info("dev-insecure-key disabled")
+    sflow_url = os.getenv("SFLOW_RT_URL", "").strip()
+    sflow = SFlowRTClient(sflow_url or "http://localhost:8008")
     gnmi = GNMIClient()
-    ingest_task = asyncio.create_task(ingestion_loop(sflow))
+    if sflow_url:
+        ingest_task = asyncio.create_task(ingestion_loop(sflow))
+    else:
+        log.info("SFLOW_RT_URL not set: pull ingestion off, waiting for pushes on /ingest/sflow")
+        ingest_task = asyncio.create_task(asyncio.sleep(10**9))
     gnmi_task = asyncio.create_task(gnmi_ingestion_loop(gnmi))
     baseline_task = asyncio.create_task(baseline_loop())
     anomaly_task = asyncio.create_task(anomaly_loop())
@@ -75,6 +93,8 @@ app.include_router(rdma_router.router)
 app.include_router(fabric_router.router)
 app.include_router(admin_router.router)
 app.include_router(tool_audit_router.router)
+app.include_router(ingest_router.router)
+app.include_router(platform_router.router)
 
 
 @app.get("/health")

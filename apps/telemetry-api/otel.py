@@ -34,6 +34,9 @@ def set_sflow_up(ok: bool) -> None:
 
 
 def setup_telemetry(app=None) -> None:
+    if os.getenv("OTEL_ENABLED", "1") == "0":     # hosted without a tracing backend
+        log.info("OpenTelemetry disabled (OTEL_ENABLED=0)")
+        return
     global flows_ingested, anomalies_detected, ingestion_duration
     try:
         from opentelemetry import metrics, trace

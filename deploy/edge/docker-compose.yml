@@ -1,0 +1,22 @@
+# Runs at YOUR site, next to the switches/hosts that export sFlow.
+# Receives sFlow on UDP 6343 and pushes summaries to the hosted FlowMind API over HTTPS.
+#   FLOWMIND_API_URL=https://<your-flowmind-api> FLOWMIND_API_KEY=<operator key> docker compose up -d
+services:
+  sflow-rt:
+    image: sflow/sflow-rt:latest
+    ports:
+      - '6343:6343/udp'
+      - '127.0.0.1:8008:8008'   # REST API stays local
+    restart: unless-stopped
+
+  forwarder:
+    build:
+      context: ../..
+      dockerfile: apps/edge-forwarder/Dockerfile
+    environment:
+      SFLOW_RT_URL: http://sflow-rt:8008
+      FLOWMIND_API_URL: ${FLOWMIND_API_URL:?set FLOWMIND_API_URL}
+      FLOWMIND_API_KEY: ${FLOWMIND_API_KEY:?set FLOWMIND_API_KEY}
+      COLLECTOR_NAME: ${COLLECTOR_NAME:-edge}
+    depends_on: [sflow-rt]
+    restart: unless-stopped
